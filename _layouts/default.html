@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ page.title | default: site.title }}</title>
+<meta name="description" content="{{ site.description }}">
+<style>
+:root { --bg:#fbfaf7; --panel:#f1efe9; --ink:#1d1c1a; --soft:#5f5b53; --line:#dedad0; --accent:#0b6e4f; --you:#9a4a00; --code:#f4f2ec; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#161614; --panel:#1f1e1b; --ink:#ecebe6; --soft:#a5a197; --line:#34322d; --accent:#5fd0a5; --you:#f0a868; --code:#1f1e1b; }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 1rem; }
+body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.page { display:grid; grid-template-columns: 16rem minmax(0, 46rem); gap:3rem; max-width:68rem; margin:0 auto; padding:2.5rem 1.5rem 6rem; }
+nav { position:sticky; top:1.5rem; align-self:start; max-height:calc(100vh - 3rem); overflow:auto; font-size:.9rem; }
+nav .site { font-weight:700; color:var(--ink); text-decoration:none; display:block; margin-bottom:1rem; }
+nav a { display:block; padding:.2rem 0 .2rem .75rem; color:var(--soft); text-decoration:none; border-left:2px solid var(--line); }
+nav a.sub { padding-left:1.5rem; font-size:.85rem; }
+nav a:hover, nav a.on { color:var(--accent); border-left-color:var(--accent); }
+main > :first-child { margin-top:0; }
+h1 { font-size:2.3rem; line-height:1.15; margin:0 0 1rem; letter-spacing:-.02em; }
+h2 { font-size:1.5rem; margin:3.2rem 0 .8rem; padding-top:1.4rem; border-top:1px solid var(--line); }
+h3 { font-size:1.2rem; margin:2.6rem 0 .6rem; }
+a { color:var(--accent); }
+code { font:0.88em ui-monospace, SFMono-Regular, Menlo, monospace; background:var(--code); padding:.1em .35em; border-radius:4px; }
+pre { position:relative; background:var(--code); border:1px solid var(--line); border-radius:8px; padding:1rem; overflow:auto; line-height:1.45; }
+pre code { background:none; padding:0; font-size:.84rem; }
+/* Agent prompts: wrapped, and set apart from ordinary code. */
+.language-text pre { white-space:pre-wrap; border-left:4px solid var(--accent); padding-top:2.4rem; }
+.language-text pre::before { content:"Prompt for your agent"; position:absolute; top:.7rem; left:1rem; font:600 .75rem system-ui, sans-serif; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
+button.copy { position:absolute; top:.5rem; right:.5rem; font:600 .75rem system-ui, sans-serif; color:var(--soft); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:.25rem .6rem; cursor:pointer; }
+button.copy:hover { color:var(--accent); border-color:var(--accent); }
+table { border-collapse:collapse; width:100%; font-size:.93rem; display:block; overflow:auto; }
+th, td { text-align:left; padding:.5rem .75rem; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--soft); font-weight:600; }
+ol { padding-left:1.4rem; }
+li { margin:.45rem 0; }
+.who { font:700 .72rem system-ui, sans-serif; letter-spacing:.05em; text-transform:uppercase; padding:.12rem .45rem; border-radius:4px; margin-right:.3rem; white-space:nowrap; }
+.who.agent { color:var(--accent); border:1px solid var(--accent); }
+.who.you { color:var(--you); border:1px solid var(--you); }
+@media (max-width: 860px) { .page { grid-template-columns: minmax(0, 1fr); gap:1.5rem; padding-top:1.5rem; } nav { position:static; max-height:none; } nav a.sub { display:none; } h1 { font-size:1.9rem; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav aria-label="On this page"><a class="site" href="{{ '/' | relative_url }}">{{ site.title }}</a></nav>
+<main>
+{{ content }}
+</main>
+</div>
+<script>
+// Side navigation from the page's own headings.
+const nav = document.querySelector('nav')
+const links = new Map()
+for (const heading of document.querySelectorAll('main h2[id], main h3[id]')) {
+  const link = document.createElement('a')
+  link.href = '#' + heading.id
+  link.textContent = heading.textContent
+  if (heading.tagName === 'H3') link.className = 'sub'
+  nav.append(link)
+  links.set(heading, link)
+}
+const spy = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue
+    for (const link of links.values()) link.classList.remove('on')
+    links.get(entry.target).classList.add('on')
+  }
+}, { rootMargin: '0px 0px -75% 0px' })
+for (const heading of links.keys()) spy.observe(heading)
+// A copy button on every code block.
+for (const pre of document.querySelectorAll('pre')) {
+  const button = document.createElement('button')
+  button.className = 'copy'
+  button.textContent = 'Copy'
+  button.onclick = async () => {
+    await navigator.clipboard.writeText(pre.querySelector('code').textContent)
+    button.textContent = 'Copied'
+    setTimeout(() => (button.textContent = 'Copy'), 1500)
+  }
+  pre.append(button)
+}
+// "Agent." and "You." at the start of a step become labels.
+for (const strong of document.querySelectorAll('main li > strong:first-child, main li > p > strong:first-child')) {
+  const who = strong.textContent.replace('.', '').trim().toLowerCase()
+  if (who === 'agent' || who === 'you') { strong.className = 'who ' + who; strong.textContent = who }
+  if (who === 'agent, then you') { strong.className = 'who agent'; strong.textContent = 'agent, then you' }
+}
+</script>
+</body>
+</html>

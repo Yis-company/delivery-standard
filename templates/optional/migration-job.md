@@ -10,6 +10,8 @@ Job with a new name. The promotion task builds that Job from a template file:
 2. Give the Job an earlier sync wave than the app, and the annotation
    `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so Argo runs it
    first and keeps it as a record.
+<!-- {% raw %} -->
+
 3. Add these steps to `promotion-task.yaml`, before `git-commit`:
 
 ```yaml
@@ -26,6 +28,8 @@ Job with a new name. The promotion task builds that Job from a template file:
       - key: spec.template.spec.containers.0.image
         value: ${{ vars.image + "@" + imageFrom(vars.image).Digest }}
 ```
+
+<!-- {% endraw %} -->
 
 Job names may be at most 63 characters. If you change the Job template without
 a new release, add a revision suffix to the name so the old Job is not reused.
