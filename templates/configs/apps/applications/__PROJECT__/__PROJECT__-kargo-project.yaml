@@ -1,0 +1,32 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: __PROJECT__-kargo-project
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  project: __PROJECT__-kargo
+  source:
+    repoURL: __REPO__
+    targetRevision: main
+    path: configs/__PROJECT__/kargo/project
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: __PROJECT__-delivery
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+    # The Kargo Project creates the namespace.
+    - CreateNamespace=false
+    # Deleting the Project deletes its namespace and all Freight history.
+    - Prune=false
+    - Delete=false
+  ignoreDifferences:
+  - group: kargo.akuity.io
+    kind: Project
+    jsonPointers:
+    - /status

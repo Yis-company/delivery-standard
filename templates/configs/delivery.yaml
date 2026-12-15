@@ -1,0 +1,3 @@
+standard: 1
+project: __PROJECT__
+image: __IMAGE__

@@ -1,0 +1,24 @@
+{
+  "name": "delivery-standard",
+  "version": "1.0.0",
+  "description": "One way to release an app to Kubernetes with Changesets, Kargo and Argo CD: a guide, templates, and a checker.",
+  "type": "module",
+  "bin": {
+    "delivery-standard": "bin/delivery-standard.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "templates"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "private": true
+}

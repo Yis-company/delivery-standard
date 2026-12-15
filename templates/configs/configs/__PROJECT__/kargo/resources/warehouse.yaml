@@ -1,0 +1,18 @@
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: __PROJECT__-releases
+spec:
+  freightCreationPolicy: Automatic
+  interval: 1m0s
+  subscriptions:
+  # Kargo cannot watch GitHub Releases. CI adds this tag after creating the
+  # release, as a carbon copy of the tested image, so SHA tags never deploy.
+  - image:
+      repoURL: __IMAGE__
+      imageSelectionStrategy: SemVer
+      allowTagsRegexes:
+      - ^v[0-9]+\.[0-9]+\.[0-9]+$
+      # The regex sets the tag format. Strict parsing may reject the v prefix.
+      strictSemvers: false
+      discoveryLimit: 20

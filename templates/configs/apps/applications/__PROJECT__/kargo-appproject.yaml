@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: __PROJECT__-kargo
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: '-1'
+spec:
+  description: __PROJECT__ release promotion configuration
+  sourceRepos:
+  - __REPO__
+  destinations:
+  - server: https://kubernetes.default.svc
+    namespace: __PROJECT__-delivery
+  clusterResourceWhitelist:
+  - group: kargo.akuity.io
+    kind: Project
+  namespaceResourceWhitelist:
+  - group: kargo.akuity.io
+    kind: ProjectConfig
+  - group: kargo.akuity.io
+    kind: Warehouse
+  - group: kargo.akuity.io
+    kind: Stage
+  - group: kargo.akuity.io
+    kind: PromotionTask
+  - group: bitnami.com
+    kind: SealedSecret

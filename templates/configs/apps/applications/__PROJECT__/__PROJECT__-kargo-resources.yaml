@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: __PROJECT__-kargo-resources
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: '1'
+spec:
+  project: __PROJECT__-kargo
+  source:
+    repoURL: __REPO__
+    targetRevision: main
+    path: configs/__PROJECT__/kargo/resources
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: __PROJECT__-delivery
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+    # The Kargo Project creates the namespace.
+    - CreateNamespace=false

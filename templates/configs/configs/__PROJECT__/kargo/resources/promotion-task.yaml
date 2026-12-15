@@ -1,0 +1,49 @@
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: production-release
+spec:
+  vars:
+  - name: config
+    value: __REPO__
+  - name: image
+    value: __IMAGE__
+  - name: base
+    value: ./main/configs/__PROJECT__/kustomize/base
+  steps:
+  - uses: git-clone
+    config:
+      repoURL: ${{ vars.config }}
+      checkout:
+      - branch: main
+        path: ./main
+  # Add one yaml-update step for each file that runs the released image.
+  - uses: yaml-update
+    config:
+      path: ${{ vars.base }}/__APP__.yaml
+      updates:
+      - key: spec.template.spec.containers.0.image
+        value: ${{ vars.image + "@" + imageFrom(vars.image).Digest }}
+  - uses: git-commit
+    config:
+      path: ./main
+      message: Release __PROJECT__ ${{ imageFrom(vars.image).Tag }} (Freight ${{ ctx.targetFreight.name }})
+  - uses: github-push
+    as: push
+    config:
+      path: ./main
+      targetBranch: main
+      maxAttempts: 3
+  - uses: argocd-update
+    config:
+      apps:
+      - name: __PROJECT__
+        namespace: argocd
+        sources:
+        - repoURL: ${{ vars.config }}
+          desiredRevision: ${{ task.outputs['push'].commit }}
+  - uses: argocd-wait
+    config:
+      apps:
+      - name: __PROJECT__
+        namespace: argocd

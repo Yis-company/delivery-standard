@@ -1,0 +1,5 @@
+# The Kargo Project creates and owns the __PROJECT__-delivery namespace.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Project
+metadata:
+  name: __PROJECT__-delivery

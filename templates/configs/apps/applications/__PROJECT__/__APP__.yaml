@@ -1,0 +1,36 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: __PROJECT__
+  namespace: argocd
+  annotations:
+    kargo.akuity.io/authorized-stage: __PROJECT__-delivery:production
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: __PROJECT__
+  source:
+    repoURL: __REPO__
+    targetRevision: main
+    path: configs/__PROJECT__/kustomize/overlays/production
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: __PROJECT__
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+  ignoreDifferences:
+  - group: bitnami.com
+    kind: SealedSecret
+    jsonPointers:
+    - /status
