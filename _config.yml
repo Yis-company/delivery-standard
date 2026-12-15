@@ -1,0 +1,3 @@
+title: Delivery standard
+description: One way to release an app to Kubernetes with Changesets, Kargo and Argo CD
+exclude: [node_modules, test, src, bin, package.json, package-lock.json, AGENTS.md]
