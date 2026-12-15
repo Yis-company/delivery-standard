@@ -2,7 +2,7 @@
 
 One way to release an app to Kubernetes, written down once so every project does it the same way.
 
-This is **standard 1**. It covers one shape: **a project that releases straight to production**, with no staging or dev environment. Other shapes are listed under [Not covered yet](#not-covered-yet).
+This is **standard 1**. It covers one shape: **a project that releases straight to production**, with no staging or dev environment. Unfinished work is hidden behind [feature flags](#production-only-with-feature-flags) instead of waiting in staging. Other shapes are listed under [Not covered yet](#not-covered-yet).
 
 It uses [Changesets](https://github.com/changesets/changesets) to decide versions, [Kargo](https://kargo.io) to move a release into the configs repo, and [Argo CD](https://argo-cd.readthedocs.io) to apply it to the cluster.
 
@@ -34,6 +34,7 @@ Pick the line that matches your project. Each path below has the steps in order,
 | It is deployed, but the configs repo has no `delivery.yaml` | [Convert an existing project](#convert-an-existing-project) |
 | `delivery.yaml` has an older `standard:` number | [Update](#update) |
 | You only want to know where a project stands | [Just check](#just-check) |
+| You want one production deployment and no staging | Any path above, plus [feature flags](#production-only-with-feature-flags) |
 
 **Who does what.** An agent can do everything that is only files: run the commands, adapt the templates, open pull requests. Steps marked **You** change a live system or need a secret: adding repository secrets, sealing credentials, merging, and switching the project on. Keep those for a person.
 
@@ -182,9 +183,75 @@ spec:
       selfHeal: true
 ```
 
+## Production only, with feature flags
+
+One deployment, and no staging to try things in. Two separate switches replace it:
+
+- **A release puts code in production.** It follows the five rules, unchanged.
+- **A flag decides who sees it.** Turning a flag on or off is a setting inside the app. It needs no release, no commit and no Kargo.
+
+Nothing changes in `delivery.yaml`, the templates or `check`. The flags live in the app.
+
+**What the app needs**
+
+1. **A list of flags in the code**, each with an id, a name and one sentence on what it does. An id that is not in the list is refused.
+2. **One audience per flag, stored in the app's database**, so a change takes effect without a release:
+
+   | Audience | Who sees the feature |
+   |---|---|
+   | `off` | nobody; the default for a new flag, and when no setting exists |
+   | `development` | only your own test account or workspace, in production |
+   | `beta` | chosen users who also opted in |
+   | `stable` | everyone |
+
+3. **The check on the server.** Hiding a button is not enough: the API behind it must refuse too.
+4. **One place to change audiences**, open only to the owner.
+
+`development` is what replaces staging: you try the real feature, on the real system, where only you can see it.
+
+**The life of a feature**
+
+1. Merge it in small pieces with the flag `off`. Releases keep flowing.
+2. Set `development` and try it in production.
+3. Set `beta`, then `stable`.
+4. Delete the flag and the old code path in a later release. A flag left behind is a branch nobody tests.
+
+If something goes wrong, set the flag to `off`. That is faster than a rollback and touches nothing else.
+
+**What a flag cannot protect**
+
+These reach everyone the moment the release does, so they need the care staging used to give:
+
+| Change | What to do instead |
+|---|---|
+| Database migrations | Make each one work with the previous version too: add first, release, remove in a later release. Otherwise a rollback breaks the app. |
+| Dependencies, startup code, configuration | Have CI start the real image against a real database, and open a page, before it is tagged. Give the app a readiness check so a broken release never takes traffic. |
+| New required settings | Add the setting to the configs repo first, then release the code that needs it. |
+
+**Test both sides.** CI runs the checks for a flagged feature with the flag off and on.
+
+**Before you rely on this**, have a backup you have restored at least once, and do one practice rollback in Kargo. If the app needs a check that only a second environment can give, such as a risky data migration, use staging for that project.
+
+**Prompt for your agent**
+
+```text
+This project releases straight to production and has no staging. Follow
+"Production only, with feature flags" in
+https://github.com/Yis-company/delivery-standard
+
+App repo: <path or URL>
+
+Change nothing yet. Report: whether the app already has feature flags and
+which of the four needs they miss; whether CI starts the real image against a
+real database before release; and whether the last three migrations would
+still work with the version before them. Then propose the smallest change that
+closes the gaps. Use the app's own database; do not add a flag service.
+```
+
 ## Day to day
 
 - **Release:** merge the Version PR. Nothing else.
+- **Turn a feature off:** set its flag to `off` in the app. Try this before a rollback.
 - **Roll back:** in Kargo, promote the earlier release to production. This restores the image, not the database.
 - **Attend a risky release:** set `autoPromotionEnabled: false` in `kargo/resources/project-config.yaml` first, promote by hand in Kargo, then set it back. `check` reports the gap while it is off, on purpose.
 - **Recommended:** require the workflow's checks to pass before merging to main. Rule 3 protects production either way, but a red merge leaves main broken until someone fixes it.
@@ -246,6 +313,7 @@ npx --yes github:Yis-company/delivery-standard#v1 init app     --project my-app 
 Each of these will get its own section once it has been worked out on a real project:
 
 - Staging before production.
+- Retiring a staging environment that already exists.
 - Dev environments that deploy every commit without a release, and a preview per pull request.
 - More than one image, or more than one app in a repo.
 - Projects that build a separate image for each environment, with or without Argo. The move to this standard will be written as phases, each useful by itself: report gaps only → build once and reuse the image everywhere → pin by fingerprint → let Kargo write the pin → add Argo where it is missing.
