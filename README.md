@@ -59,7 +59,7 @@ configs/my-app/kustomize/
 
 ## Commands
 
-Nothing to install. Run from the repo you are working on:
+Needs Node 22 or newer. Run from the repo you are working on:
 
 ```sh
 npx --yes github:Yis-company/delivery-standard#v1 check
@@ -68,7 +68,7 @@ npx --yes github:Yis-company/delivery-standard#v1 init app     --project my-app 
 ```
 
 - **`check`** reads a configs repo and prints one line per gap against the rules. It exits 1 if there are any. It reads files only: no network, no cluster.
-- **`init`** writes the starting files. It never changes a file that already exists, so it is safe to run again, and safe to run in a repo that already has some of the files.
+- **`init`** writes the starting files. It reads the repo's address from the Git remote `origin`; in a folder without one, add `--repo https://github.com/<owner>/<repo>.git` (the configs repo for `init configs`, the app repo for `init app`). It never changes a file that already exists, so it is safe to run again, and safe to run in a repo that already has some of the files.
 
 ## Which playbook?
 
@@ -79,6 +79,8 @@ npx --yes github:Yis-company/delivery-standard#v1 init app     --project my-app 
 | `delivery.yaml` has an older `standard:` number | [Update](#update) |
 
 ### New project
+
+The templates assume this organisation's setup: GitHub Actions runners labelled `arc-ci` and `arc-ci-docker`, Bun with a committed lockfile, a `Dockerfile` at the root of the app repo, and a private registry. Change those lines if yours differ.
 
 In the **app repo**:
 
@@ -91,10 +93,11 @@ In the **app repo**:
 In the **configs repo**:
 
 6. Run `init configs`.
-7. Add the [credentials](#credentials).
-8. Shape `configs/<project>/kustomize/base/` to your app. If more than one file runs the released image, add a `yaml-update` step for each in `kargo/resources/promotion-task.yaml`. List every kind you use in `apps/applications/<project>/project.yaml`.
+7. Add the [credentials](#credentials). This needs cluster access. Without it, stop here and hand over: `check` and the `credentials` folder both fail until the Git credential exists, and that is the only gap `init` leaves.
+8. Shape `configs/<project>/kustomize/base/` to your app: port, health checks, limits, ingress, and a pull secret if the registry is private. If more than one file runs the released image, add a `yaml-update` step for each in `kargo/resources/promotion-task.yaml`. List every kind you use in `apps/applications/<project>/project.yaml`.
 9. Run `check` until it prints no gaps. Merge.
 10. In your root Argo repo, add one Application that points at `apps/applications/<project>` (see [the parent file](#the-parent-file)). Within about a minute Kargo finds the release and deploys it. Until then the pod cannot start, because its image line is a placeholder.
+11. Done when the configs repo has a commit from Kargo named `Release <project> vX.Y.Z`, and the Argo app is synced and healthy.
 
 ### Convert an existing project
 
@@ -113,7 +116,7 @@ Run `check`. Each line names a file and what it should say. Fix them, then raise
 
 ## Credentials
 
-Kargo needs two secrets in the `<project>-delivery` namespace. Only someone with cluster access can seal them, so `init` cannot write them. Seal each with `kubeseal` for that namespace and save it under `configs/<project>/kargo/credentials/`.
+Kargo needs two secrets in the `<project>-delivery` namespace. Only someone with cluster access can seal them, so `init` cannot write them. Seal each with `kubeseal` for that namespace, name the secret after its file, and save it under `configs/<project>/kargo/credentials/`. `repoURL` is the full configs repo address for the first and the image name for the second. The GitHub App behind the first must be installed on the configs repo with permission to write contents.
 
 | File | Label on the secret | Keys | Used for |
 |---|---|---|---|
