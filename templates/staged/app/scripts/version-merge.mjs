@@ -11,7 +11,7 @@ function gitIn(directory) {
 }
 
 /** Returns { headSha, version } for a `Version PR` release ref, or throws with the reason. */
-export function versionMerge(ref, directory = process.cwd()) {
+export function versionMerge(ref, directory = process.cwd(), source = 'package.json') {
   const git = gitIn(directory)
   const [commit, ...parents] = git('rev-list', '--parents', '-n', '1', `${ref}^{commit}`).split(' ')
   if (parents.length !== 2) {
@@ -30,7 +30,7 @@ export function versionMerge(ref, directory = process.cwd()) {
   if (waiting.length) {
     throw new Error(`unreleased changesets remain: ${waiting.join(', ')}`)
   }
-  const { version } = JSON.parse(git('show', `${commit}:package.json`))
+  const { version } = JSON.parse(git('show', `${commit}:${source}`))
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) throw new Error('expected a stable version')
   return { headSha, version }
 }

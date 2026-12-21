@@ -1,5 +1,7 @@
+import { validImages } from '../templates/multi/app/scripts/manifest.mjs'
+import { criteria, mapping } from './multi.js'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parse, parseAllDocuments } from 'yaml'
 
 const FINGERPRINT = /@sha256:[a-f0-9]{64}$/
@@ -47,7 +49,13 @@ export function check(root) {
   if (typeof project !== 'string' || !NAME.test(project)) {
     gap('delivery.yaml', 'project must be a lowercase name such as my-app')
   }
-  if (typeof image !== 'string' || !image.includes('/') || /[:@]/.test(image.split('/').pop())) {
+  const multi = delivery.images !== undefined
+  const images = multi ? delivery.images : [image]
+  if (multi) {
+    if (image !== undefined || stages?.length !== 2 || !validImages(images)) {
+      gap('delivery.yaml', 'images requires staging and production, no image field and distinct repositories in one registry')
+    }
+  } else if (typeof image !== 'string' || !image.includes('/') || /[:@]/.test(image.split('/').pop())) {
     gap('delivery.yaml', 'image must be the image name without a tag, such as registry.example.com/my-app/web')
   }
   if (gaps.length) return gaps
@@ -68,12 +76,12 @@ export function check(root) {
     gap(`${kargo}/project`, `no Kargo Project named ${delivers}`)
   }
 
-  const watching = (warehouse) =>
-    (warehouse.spec?.subscriptions ?? []).map((s) => s.image).find((i) => i?.repoURL === image)
-  const warehouses = ofKind(resources, 'Warehouse').filter(watching)
+  const expectedImages = new Set(images)
+  const warehouses = ofKind(resources, 'Warehouse').filter(w =>
+    w.spec?.subscriptions?.some(s => expectedImages.has(s.image?.repoURL)))
   const tasks = ofKind(resources, 'PromotionTask')
   const policies = ofKind(resources, 'ProjectConfig').flatMap((config) => config.spec?.promotionPolicies ?? [])
-  if (warehouses.length !== stages.length) gap(kargo, `expected ${stages.length} Warehouse(s) watching ${image}`)
+  if (warehouses.length !== stages.length) gap(kargo, `expected ${stages.length} Warehouse(s) watching ${images.join(', ')}`)
   for (const name of stages) {
     const where = `${kargo}/resources (${name})`
     if (!policies.some((p) => p.stageSelector?.name === name && p.autoPromotionEnabled === true)) {
@@ -88,23 +96,27 @@ export function check(root) {
       gap(where, 'Stage must take freight straight from the Warehouse (sources.direct: true)')
       continue
     }
-    if (warehouse.spec.subscriptions.filter((s) => s.image).length !== 1) {
-      gap(where, 'expected a single image subscription')
-    }
-    const subscription = watching(warehouse)
+    const subscriptions = warehouse.spec.subscriptions
+    const feeds = subscriptions.filter(s => s.image).map(s => s.image)
     const productionStage = name === 'production'
     const strategy = productionStage ? 'SemVer' : 'NewestBuild'
     const tags = productionStage ? RELEASE_TAGS : '^candidate-[a-f0-9]{40}$'
-    if (subscription.imageSelectionStrategy !== strategy) gap(where, `expected imageSelectionStrategy: ${strategy}`)
-    if (JSON.stringify(subscription.allowTagsRegexes) !== JSON.stringify([tags])) {
-      gap(where, `Warehouse must watch ${productionStage ? 'release' : 'candidate'} tags only: ${tags}`)
-    }
-    if (!productionStage) {
-      const git = warehouse.spec.subscriptions.find((s) => s.git)?.git
-      const expression = warehouse.spec.freightCreationCriteria?.expression ?? ''
-      if (git?.branch !== 'changeset-release/main' || !expression.includes('org.opencontainers.image.revision')) {
-        gap(where, 'match the candidate revision to the Version PR branch')
+    const missing = new Set(images)
+    for (const feed of feeds) {
+      if (!missing.delete(feed.repoURL)) gap(where, `unexpected or duplicate subscription for ${feed.repoURL}`)
+      if (feed.imageSelectionStrategy !== strategy) gap(where, `expected imageSelectionStrategy: ${strategy}`)
+      if (JSON.stringify(feed.allowTagsRegexes) !== JSON.stringify([tags])) {
+        gap(where, `Warehouse must watch ${productionStage ? 'release' : 'candidate'} tags only: ${tags}`)
       }
+    }
+    for (const repo of missing) gap(where, `missing subscription for ${repo}`)
+    const git = subscriptions.find(s => s.git)?.git
+    const expression = warehouse.spec.freightCreationCriteria?.expression ?? ''
+    if (!productionStage && (git?.branch !== 'changeset-release/main' || !expression.includes('org.opencontainers.image.revision'))) {
+      gap(where, 'match the candidate revision to the Version PR branch')
+    }
+    if (multi && expression.trim() !== criteria(images, productionStage ? undefined : git?.repoURL)) {
+      gap(where, 'require matching revisions or release tags for every image')
     }
     const steps = (stage.spec?.promotionTemplate?.spec?.steps ?? []).flatMap((step) =>
       step.task ? (tasks.find((t) => t.metadata?.name === step.task.name)?.spec?.steps ?? []) : [step],
@@ -115,7 +127,17 @@ export function check(root) {
     }
     if (stages.length === 2) {
       const expected = `${manifests}/overlays/${name}`
-      const path = steps.find((s) => s.uses === 'kustomize-set-image')?.config?.path
+      const updates = steps.filter(s => s.uses === 'kustomize-set-image')
+      const path = updates[0]?.config?.path
+      if (multi) {
+        const pending = new Set(images)
+        for (const entry of updates[0]?.config?.images ?? []) {
+          if (!pending.delete(entry.image) || entry.digest !== mapping(entry.image).digest || entry.tag) {
+            gap(where, `incorrect digest mapping for ${entry.image}`)
+          }
+        }
+        if (pending.size || updates.length !== 1) gap(where, 'update all images in one step')
+      }
       if (!path?.endsWith('/' + expected)) gap(where, `promotion must update ${expected}`)
       const apps = steps.find((s) => s.uses === 'argocd-update')?.config?.apps ?? []
       if (!apps.some((app) => app.sources?.some((source) => source.desiredRevision?.includes('commit')))) {
@@ -156,27 +178,52 @@ export function check(root) {
     if (!workload.doc.spec?.syncPolicy?.automated) gap(workload.file, 'syncPolicy.automated is missing, so Argo will not sync by itself')
   }
 
-  const pins = new Set()
+  const pins = new Map()
+  const docs = documents(root, manifests)
+  const referenced = new Map()
+  const workloads = new Map()
   // Manifests: the released image is always pinned by fingerprint, never by tag.
-  for (const { file, doc } of documents(root, manifests)) {
+  for (const { file, doc } of docs) {
     if (doc.kind === 'Kustomization') {
+      if (multi) referenced.set(file, (doc.resources ?? []).map(path => join(dirname(file), path)))
+      const names = new Set()
       for (const entry of doc.images ?? []) {
-        if (entry.name !== image) continue
-        if (entry.newTag || !FINGERPRINT.test(`@${entry.digest}`)) gap(file, `images entry for ${image} must set digest, not a tag`)
-        pins.add(file)
+        if (!expectedImages.has(entry.name)) {
+          if (multi) gap(file, `unexpected image ${entry.name}`)
+          continue
+        }
+        if (multi && (names.has(entry.name) || entry.newName)) gap(file, `duplicate or redirected image ${entry.name}`)
+        if (entry.newTag || !FINGERPRINT.test(`@${entry.digest}`)) gap(file, `images entry for ${entry.name} must set digest, not a tag`)
+        names.add(entry.name)
       }
+      pins.set(file, names)
       continue
     }
     strings(doc, (key, value) => {
-      const released = value === image || value.startsWith(`${image}:`) || value.startsWith(`${image}@`)
-      if (key === 'image' && released && !FINGERPRINT.test(value)) gap(file, `${value} is not pinned by fingerprint (@sha256:...)`)
+      if (key !== 'image') return
+      const repo = value.split('@')[0].replace(/:[^/]+$/, '')
+      if (!expectedImages.has(repo)) return
+      if (!workloads.has(file)) workloads.set(file, new Set())
+      workloads.get(file).add(repo)
+      if (!FINGERPRINT.test(value)) gap(file, `${value} is not pinned by fingerprint (@sha256:...)`)
     })
   }
 
   if (stages.length === 2) {
     for (const stage of stages) {
       const file = `${manifests}/overlays/${stage}/kustomization.yaml`
-      if (!pins.has(file)) gap(file, `missing image digest for ${image}`)
+      if (multi) {
+        const unused = new Set(images)
+        const paths = new Set([file])
+        for (const path of paths) {
+          for (const repo of workloads.get(path) ?? []) unused.delete(repo)
+          for (const child of referenced.get(path) ?? []) {
+            paths.add(referenced.has(join(child, 'kustomization.yaml')) ? join(child, 'kustomization.yaml') : child)
+          }
+        }
+        for (const repo of unused) gap(file, `unused image ${repo}`)
+      }
+      for (const repo of images) if (!pins.get(file)?.has(repo)) gap(file, `missing image digest for ${repo}`)
     }
   }
   return gaps

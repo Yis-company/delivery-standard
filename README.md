@@ -2,7 +2,7 @@
 
 One way to release an app to Kubernetes, written down once so every project does it the same way.
 
-This is **standard 1**. Choose **straight to production** (the default) or [staging before production](#staging-before-production) for a single image. Other shapes are listed under [Not covered yet](#not-covered-yet).
+This is **standard 1**. Choose **straight to production** (the default) or [staging before production](#staging-before-production) for a single image, or [release multiple images together](#release-multiple-images-together). Other shapes are listed under [Not covered yet](#not-covered-yet).
 
 It uses [Changesets](https://github.com/changesets/changesets) to decide versions, [Kargo](https://kargo.io) to move a release into the configs repo, and [Argo CD](https://argo-cd.readthedocs.io) to apply it to the cluster.
 
@@ -70,12 +70,52 @@ CI requires an unchanged two-parent merge, no waiting changesets, a candidate di
 
 For example, a stale Version PR fails before the production tag is written. Someone with permission to create Kargo Promotions can still promote existing freight. Check the project's role bindings and record whether the owner accepts that exception. A later config commit may make Kargo report a revision mismatch. Keep the exact revision wait and compare Argo health and the running digest before deciding to roll back.
 
+## Release multiple images together
+
+Use this for two or more services in one workspace, one registry and one fixed Changesets group. Each Version PR builds each service once. Kargo writes all the image digests in one commit per environment. Kubernetes may roll out the pods at different times, so keep old and new services compatible.
+
+### Generate both repositories
+
+**Agent.** Copy [the example manifest](examples/release.yaml) to `release.yaml` at the app root. The API package supplies the version. Web and contracts share it, even though contracts has no image. Set the actual package names, paths, unique service names and untagged image repositories. Docker builds use the app root as context. Add `yaml` version 2 as a dev dependency alongside the [Changesets dependencies](#new-project). Commit the lockfile. Start all packages at the same stable version.
+
+From the parent of the two checkouts, run these commands with reviewed GitHub HTTPS remotes. Replace the sample repository names and pin the standard to a reviewed commit when adopting it.
+
+```sh
+npx --yes github:Yis-company/delivery-standard#main init app --project demo --manifest demo/release.yaml --stages staging,production demo
+npx --yes github:Yis-company/delivery-standard#main init configs --project demo --manifest demo/release.yaml --stages staging,production --app-repo https://github.com/example/demo.git demo-configs
+npx --yes github:Yis-company/delivery-standard#main check demo-configs
+```
+
+Both generators read the same manifest. The app workflow validates Dockerfiles and workspace versions. The configs repo keeps `standard: 1` and an `images` list in place of `image`. Its offline checker expects the generated Kargo expressions, one digest per image per overlay and workloads that reference them. It cannot verify live digests or decrypted credentials.
+
+**Existing projects.** Generate into empty folders with explicit `--repo` URLs. Compare the files before applying changes because init preserves existing files. Keep production resource names, pins, migrations, secrets and health checks. Adjust each Service and Deployment, render both overlays with `kubectl kustomize` and compare every running image. Follow the [cutover and undo steps](#convert-a-production-only-project). Reconcile both repos whenever services change.
+
+**You.** Follow [staging setup](#set-up-staging), including the private source credential and branch protections. For each private image seal a separate read credential named `<project>-registry-<service>` with that exact image as `repoURL`. Remove public image entries from the credentials kustomization. Require immutable candidate and version tags in each repository. Only the scratch tag `release-check` needs replacement.
+
+### Verify and recover
+
+1. After tests, up to four builds run together. Retry just the failed jobs. Kargo waits for every revision to match the Version PR head. Before merging, check the exact config commit in Argo, both sync and health, and every running digest against the reviewed builds.
+2. Merge with a merge commit. The main workflow checks the version increase, unchanged history, remaining changesets, staging pins and existing tags. It copies by digest without rebuilding. Kargo can promote as soon as all version tags match, before GitHub release creation finishes. Verify the production revision and digests.
+3. For an interrupted release, rerun the original job. It skips matching tags. If staging moved with tags missing, stop and review a new version. Never overwrite partial tags. If every immutable tag matches, the retry can complete the single GitHub release even after staging moves. Conflicts and registry lookup failures stop publication. Roll back by promoting the previous complete set in Kargo. Database recovery is separate.
+
+A failed staging check prevents CI from adding tags. A registry writer could still add missing tags, and anyone allowed to create Kargo Promotions could promote existing freight. During adoption, record the identities, registry grants and Kargo role bindings, then obtain the owner's decision on each exception. Assume no bypass is approved.
+
+**Agent prompt**
+
+```text
+Compare our app and configs with the multi-image example. List the shared
+version group, image names, Dockerfiles and manual promotion permissions.
+Generate a scratch comparison and show rendered changes for both environments.
+Flag conflicting pins or credentials. Do not merge, publish, sync or edit secrets.
+```
+
 ## Start here
 
 Pick the line that matches your project. Each path below has the steps in order, marked with who does them, and a prompt you can paste into a coding agent to do the file work for you.
 
 | Your situation | Go to |
 |---|---|
+| Several services ship under one version | [Release multiple images together](#release-multiple-images-together) |
 | You want to test the Version PR on staging | [Staging before production](#staging-before-production) |
 | Nothing is deployed yet | [New project](#new-project) |
 | It is deployed, but the configs repo has no `delivery.yaml` | [Convert an existing project](#convert-an-existing-project) |
@@ -293,7 +333,7 @@ npx --yes github:Yis-company/delivery-standard#v1 init app     --project my-app 
 Each of these will get its own section once it has been worked out on a real project:
 
 - Dev environments that deploy every commit without a release, and a preview per pull request.
-- More than one image, or more than one app in a repo.
+- Independent releases for apps sharing a repo.
 - Projects that build a separate image for each environment, with or without Argo. The move to this standard will be written as phases, each useful by itself: report gaps only → build once and reuse the image everywhere → pin by fingerprint → let Kargo write the pin → add Argo where it is missing.
 
 ## Working on this repo
