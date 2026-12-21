@@ -39,7 +39,10 @@ export function check(root) {
     return ['delivery.yaml: missing. See "Convert an existing project" in the README.']
   }
   const delivery = parse(readFileSync(join(root, 'delivery.yaml'), 'utf8')) ?? {}
-  const { standard, project, image } = delivery
+  const { standard, project, image, stages = ['production'] } = delivery
+  if (!['["production"]', '["staging","production"]'].includes(JSON.stringify(stages))) {
+    gap('delivery.yaml', 'stages must be [production] or [staging, production]')
+  }
   if (standard !== 1) gap('delivery.yaml', `standard must be 1, found ${JSON.stringify(standard)}`)
   if (typeof project !== 'string' || !NAME.test(project)) {
     gap('delivery.yaml', 'project must be a lowercase name such as my-app')
@@ -68,43 +71,60 @@ export function check(root) {
   const watching = (warehouse) =>
     (warehouse.spec?.subscriptions ?? []).map((s) => s.image).find((i) => i?.repoURL === image)
   const warehouses = ofKind(resources, 'Warehouse').filter(watching)
-  if (warehouses.length !== 1) {
-    gap(`${kargo}/resources`, `expected one Warehouse watching ${image}, found ${warehouses.length}`)
-  } else {
-    const subscription = watching(warehouses[0])
-    if (subscription.imageSelectionStrategy !== 'SemVer') {
-      gap(`${kargo}/resources`, 'Warehouse must pick the newest version: imageSelectionStrategy: SemVer')
+  const tasks = ofKind(resources, 'PromotionTask')
+  const policies = ofKind(resources, 'ProjectConfig').flatMap((config) => config.spec?.promotionPolicies ?? [])
+  if (warehouses.length !== stages.length) gap(kargo, `expected ${stages.length} Warehouse(s) watching ${image}`)
+  for (const name of stages) {
+    const where = `${kargo}/resources (${name})`
+    if (!policies.some((p) => p.stageSelector?.name === name && p.autoPromotionEnabled === true)) {
+      gap(where, 'ProjectConfig must set autoPromotionEnabled: true')
     }
-    if (JSON.stringify(subscription.allowTagsRegexes) !== JSON.stringify([RELEASE_TAGS])) {
-      gap(`${kargo}/resources`, `Warehouse must watch release tags only: allowTagsRegexes: ['${RELEASE_TAGS}']`)
+    const stage = ofKind(resources, 'Stage').find((s) => s.metadata?.name === name)
+    const requests = stage?.spec?.requestedFreight ?? []
+    const [request] = requests
+    const warehouse = warehouses.find((w) => w.metadata?.name === request?.origin?.name)
+    if (!stage) gap(where, `no Stage named ${name}`)
+    if (requests.length !== 1 || request.origin?.kind !== 'Warehouse' || request.sources?.direct !== true || !warehouse) {
+      gap(where, 'Stage must take freight straight from the Warehouse (sources.direct: true)')
+      continue
     }
-  }
-
-  const stage = ofKind(resources, 'Stage').find((s) => s.metadata?.name === 'production')
-  if (!stage) {
-    gap(`${kargo}/resources`, 'no Stage named production')
-  } else {
-    const direct = (stage.spec?.requestedFreight ?? []).some(
-      (r) => r.origin?.kind === 'Warehouse' && r.origin.name === warehouses[0]?.metadata?.name && r.sources?.direct === true,
-    )
-    if (!direct) gap(`${kargo}/resources`, 'Stage production must take releases straight from the Warehouse (sources.direct: true)')
-
-    const tasks = ofKind(resources, 'PromotionTask')
+    if (warehouse.spec.subscriptions.filter((s) => s.image).length !== 1) {
+      gap(where, 'expected a single image subscription')
+    }
+    const subscription = watching(warehouse)
+    const productionStage = name === 'production'
+    const strategy = productionStage ? 'SemVer' : 'NewestBuild'
+    const tags = productionStage ? RELEASE_TAGS : '^candidate-[a-f0-9]{40}$'
+    if (subscription.imageSelectionStrategy !== strategy) gap(where, `expected imageSelectionStrategy: ${strategy}`)
+    if (JSON.stringify(subscription.allowTagsRegexes) !== JSON.stringify([tags])) {
+      gap(where, `Warehouse must watch ${productionStage ? 'release' : 'candidate'} tags only: ${tags}`)
+    }
+    if (!productionStage) {
+      const git = warehouse.spec.subscriptions.find((s) => s.git)?.git
+      const expression = warehouse.spec.freightCreationCriteria?.expression ?? ''
+      if (git?.branch !== 'changeset-release/main' || !expression.includes('org.opencontainers.image.revision')) {
+        gap(where, 'match the candidate revision to the Version PR branch')
+      }
+    }
     const steps = (stage.spec?.promotionTemplate?.spec?.steps ?? []).flatMap((step) =>
       step.task ? (tasks.find((t) => t.metadata?.name === step.task.name)?.spec?.steps ?? []) : [step],
     )
     const uses = (...names) => steps.some((step) => names.includes(step.uses))
     if (!JSON.stringify(steps).includes('.Digest')) {
-      gap(`${kargo}/resources`, 'promotion must write the image fingerprint, for example imageFrom(vars.image).Digest')
+      gap(where, 'promotion must write the image fingerprint, for example imageFrom(vars.image).Digest')
     }
-    if (!uses('git-push', 'github-push')) gap(`${kargo}/resources`, 'promotion must push its change to the configs repo')
-    if (!uses('argocd-update')) gap(`${kargo}/resources`, 'promotion must tell Argo to sync (argocd-update)')
+    if (stages.length === 2) {
+      const expected = `${manifests}/overlays/${name}`
+      const path = steps.find((s) => s.uses === 'kustomize-set-image')?.config?.path
+      if (!path?.endsWith('/' + expected)) gap(where, `promotion must update ${expected}`)
+      const apps = steps.find((s) => s.uses === 'argocd-update')?.config?.apps ?? []
+      if (!apps.some((app) => app.sources?.some((source) => source.desiredRevision?.includes('commit')))) {
+        gap(where, 'Argo must sync the pushed commit')
+      }
+    }
+    if (!uses('git-push', 'github-push')) gap(where, 'promotion must push its change to the configs repo')
+    if (!uses('argocd-update')) gap(where, 'promotion must tell Argo to sync (argocd-update)')
   }
-
-  const automatic = ofKind(resources, 'ProjectConfig').some((config) =>
-    (config.spec?.promotionPolicies ?? []).some((p) => p.stageSelector?.name === 'production' && p.autoPromotionEnabled === true),
-  )
-  if (!automatic) gap(`${kargo}/resources`, 'ProjectConfig must set autoPromotionEnabled: true for stage production')
 
   const gitCredential = documents(root, `${kargo}/credentials`).some(
     ({ doc }) => doc.kind === 'SealedSecret' && doc.spec?.template?.metadata?.labels?.['kargo.akuity.io/cred-type'] === 'git',
@@ -122,22 +142,28 @@ export function check(root) {
   for (const part of ['project', 'resources', 'credentials']) {
     if (!applicationFor(`${kargo}/${part}`)) gap(apps, `no Application for ${kargo}/${part}`)
   }
-  const workload = applicationFor(production)
-  if (!workload) {
-    gap(apps, `no Application for ${production}`)
-  } else {
+  for (const name of stages) {
+    const path = `${manifests}/overlays/${name}`
+    const workload = applicationFor(path)
+    if (!workload) {
+      gap(apps, `no Application for ${path}`)
+      continue
+    }
     const allowed = workload.doc.metadata?.annotations?.['kargo.akuity.io/authorized-stage']
-    if (allowed !== `${delivers}:production`) {
-      gap(workload.file, `annotation kargo.akuity.io/authorized-stage must be ${delivers}:production`)
+    if (allowed !== `${delivers}:${name}`) {
+      gap(workload.file, `annotation kargo.akuity.io/authorized-stage must be ${delivers}:${name}`)
     }
     if (!workload.doc.spec?.syncPolicy?.automated) gap(workload.file, 'syncPolicy.automated is missing, so Argo will not sync by itself')
   }
 
+  const pins = new Set()
   // Manifests: the released image is always pinned by fingerprint, never by tag.
   for (const { file, doc } of documents(root, manifests)) {
     if (doc.kind === 'Kustomization') {
       for (const entry of doc.images ?? []) {
-        if (entry.name === image && !entry.digest) gap(file, `images entry for ${image} must set digest, not a tag`)
+        if (entry.name !== image) continue
+        if (entry.newTag || !FINGERPRINT.test(`@${entry.digest}`)) gap(file, `images entry for ${image} must set digest, not a tag`)
+        pins.add(file)
       }
       continue
     }
@@ -147,5 +173,11 @@ export function check(root) {
     })
   }
 
+  if (stages.length === 2) {
+    for (const stage of stages) {
+      const file = `${manifests}/overlays/${stage}/kustomization.yaml`
+      if (!pins.has(file)) gap(file, `missing image digest for ${image}`)
+    }
+  }
   return gaps
 }

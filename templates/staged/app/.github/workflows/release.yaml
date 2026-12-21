@@ -1,0 +1,151 @@
+name: Verify and publish
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: __PROJECT__-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  # Group each main commit separately so another push cannot replace a queued release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  changeset:
+    if: >-
+      github.event_name == 'pull_request' &&
+      (github.head_ref != 'changeset-release/main' || github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: arc-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Require a changeset
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        shell: bash
+        run: |
+          git diff --name-only --diff-filter=A "origin/$BASE_REF...HEAD" -- .changeset |
+            grep -E '^\.changeset/[^/]+\.md$' | grep -v '^.changeset/README.md$'
+          bunx changeset status --since="origin/$BASE_REF"
+  verify:
+    runs-on: arc-ci-docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # Replace this with the project's checks.
+      - run: bun run test
+  candidate:
+    needs: verify
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'main' && github.head_ref == 'changeset-release/main'
+    runs-on: arc-ci-docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: __REGISTRY__
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          push: true
+          tags: __IMAGE__:candidate-${{ github.event.pull_request.head.sha }}
+          annotations: |
+            index,manifest:org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            index,manifest:org.opencontainers.image.created=${{ github.event.pull_request.updated_at }}
+  release:
+    concurrency:
+      group: __PROJECT__-release
+      queue: max
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: arc-ci-docker
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: __IMAGE__
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Detect a version bump or pending changesets
+        id: plan
+        shell: bash
+        run: |
+          before=0.0.0
+          if git cat-file -e HEAD^1:package.json 2>/dev/null; then
+            before="$(git show HEAD^1:package.json | jq -er .version)"
+          fi
+          if [[ "$before" != "$(jq -er .version package.json)" ]]; then
+            node scripts/version-merge.mjs >> "$GITHUB_OUTPUT"
+          fi
+          # Empty changesets from docs-only PRs have no bump, so they wait for a real one.
+          if find .changeset -maxdepth 1 -name '*.md' ! -name README.md -exec grep -lE ': *(major|minor|patch) *$' {} + | grep . >/dev/null; then
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: steps.plan.outputs.pending == 'true'
+        id: app-token
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open or update the Version PR
+        if: steps.plan.outputs.pending == 'true'
+        uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: steps.plan.outputs.version
+        id: configs
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          repositories: ${{ vars.CONFIGS_REPO }}
+          permission-contents: read
+      - name: Read staging from the configs repo
+        if: steps.plan.outputs.version
+        env:
+          GH_TOKEN: ${{ steps.configs.outputs.token }}
+          CONFIGS: ${{ vars.CONFIGS_REPO }}
+        shell: bash
+        run: |
+          file="repos/$GITHUB_REPOSITORY_OWNER/$CONFIGS/contents/configs/__PROJECT__/kustomize/overlays/staging/kustomization.yaml?ref=main"
+          digest="$(gh api -H 'Accept: application/vnd.github.raw' "$file" |
+            sed -n 's/^ *digest: *\(sha256:[a-f0-9]\{64\}\) *$/\1/p')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "STAGING_DIGEST=$digest" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        if: steps.plan.outputs.version
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: steps.plan.outputs.version
+        with:
+          registry: __REGISTRY__
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+      - name: Release the exact candidate
+        if: steps.plan.outputs.version
+        env:
+          HEAD_SHA: ${{ steps.plan.outputs.head_sha }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash scripts/release-image.sh

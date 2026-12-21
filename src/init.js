@@ -6,8 +6,9 @@ const templates = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates
 
 // Writes the template files for `kind` ("configs" or "app") into `root`.
 // Existing files are never touched, so a second run changes nothing.
-export function init(kind, root, { project, image, repo }) {
+export function init(kind, root, { project, image, repo, staged = false, appRepo }) {
   const values = {
+    __APPREPO__: appRepo,
     __PROJECT__: project,
     __IMAGE__: image,
     __REPO__: repo,
@@ -17,18 +18,26 @@ export function init(kind, root, { project, image, repo }) {
   }
   const fill = (text) => text.replace(/__[A-Z]+__/g, (name) => values[name] ?? name)
 
-  const from = join(templates, kind)
+  // The staged variant replaces only the files that differ.
+  const files = new Map()
+  const folders = staged ? [kind, `staged/${kind}`] : [kind]
+  for (const folder of folders) {
+    const from = join(templates, folder)
+    for (const name of readdirSync(from, { recursive: true }).sort()) {
+      const source = join(from, name)
+      if (statSync(source).isDirectory()) continue
+      files.set(fill(name), source)
+    }
+  }
   const wrote = []
   const kept = []
-  for (const name of readdirSync(from, { recursive: true }).sort()) {
-    if (statSync(join(from, name)).isDirectory()) continue
-    const file = fill(name)
+  for (const [file, source] of files) {
     if (existsSync(join(root, file))) {
       kept.push(file)
       continue
     }
     mkdirSync(dirname(join(root, file)), { recursive: true })
-    writeFileSync(join(root, file), fill(readFileSync(join(from, name), 'utf8')))
+    writeFileSync(join(root, file), fill(readFileSync(source, 'utf8')))
     wrote.push(file)
   }
   return { wrote, kept }

@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+images:
+- name: __IMAGE__
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+namespace: __PROJECT__-staging

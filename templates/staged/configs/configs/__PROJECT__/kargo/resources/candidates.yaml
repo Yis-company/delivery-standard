@@ -1,0 +1,21 @@
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: __PROJECT__-candidates
+spec:
+  interval: 5m0s
+  freightCreationPolicy: Automatic
+  subscriptions:
+  - git:
+      repoURL: __APPREPO__
+      commitSelectionStrategy: NewestFromBranch
+      branch: changeset-release/main
+  - image:
+      repoURL: __IMAGE__
+      imageSelectionStrategy: NewestBuild
+      allowTagsRegexes:
+      - ^candidate-[a-f0-9]{40}$
+  freightCreationCriteria:
+    expression: |
+      commitFrom('__APPREPO__').ID ==
+      imageFrom('__IMAGE__').Annotations['org.opencontainers.image.revision']

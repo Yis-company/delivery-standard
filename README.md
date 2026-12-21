@@ -2,11 +2,11 @@
 
 One way to release an app to Kubernetes, written down once so every project does it the same way.
 
-This is **standard 1**. It covers one shape: **a project that releases straight to production**, with no staging or dev environment. Other shapes are listed under [Not covered yet](#not-covered-yet).
+This is **standard 1**. Choose **straight to production** (the default) or [staging before production](#staging-before-production) for a single image. Other shapes are listed under [Not covered yet](#not-covered-yet).
 
 It uses [Changesets](https://github.com/changesets/changesets) to decide versions, [Kargo](https://kargo.io) to move a release into the configs repo, and [Argo CD](https://argo-cd.readthedocs.io) to apply it to the cluster.
 
-## The flow
+## Straight to production
 
 ```
 pull request ──► main ──► Version PR merged ──► image tagged vX.Y.Z ──► Kargo ──► configs repo ──► Argo ──► cluster
@@ -14,7 +14,7 @@ pull request ──► main ──► Version PR merged ──► image tagged v
  changeset        image built once               no rebuild              fingerprint
 ```
 
-## The rules
+### The rules for straight to production
 
 1. **Every pull request carries a changeset**, or CI fails.
 2. **Every push to main runs the tests and builds one image**, tagged with the commit id.
@@ -24,12 +24,59 @@ pull request ──► main ──► Version PR merged ──► image tagged v
 
 So an untested commit can never be released, CI holds no Kargo or cluster credentials, and a release costs one build, one commit to the configs repo and one sync.
 
+## Staging before production
+
+```
+Version PR opens or changes → tests → build one candidate → Kargo → staging
+You check staging and merge → verify the candidate → tag that image → Kargo → production
+```
+
+One build per Version PR update, zero at merge. Each promotion writes one config commit. The pilot shipped two consecutive releases with matching staging and production digests. Both production config commits landed within five minutes of the GitHub release. Allow time for Argo to sync afterwards.
+
+### Set up staging
+
+**Agent.** Use the [new project](#new-project) prerequisites and credentials. Start with one private root package at version 0.0.0. Run the first command in the app repo and the other two in the configs repo. The example assumes HTTPS Git remotes, the same GitHub owner and a configs repo named after the app with a `-configs` suffix. Otherwise pass `--app-repo https://github.com/owner/app.git` to `init configs` for the correct source URL.
+
+```sh
+npx --yes github:Yis-company/delivery-standard#main init app --project my-app --image registry.example.com/my-app/web --stages staging,production
+npx --yes github:Yis-company/delivery-standard#main init configs --project my-app --image registry.example.com/my-app/web --stages staging,production
+npx --yes github:Yis-company/delivery-standard#main check
+```
+
+The staged templates are on `main`. Pin a reviewed commit in CI for reproducible checks. The original `v1` tag only knows production. Omitting `stages` in `delivery.yaml` preserves that default. The staged variant adds `stages: [staging, production]`.
+
+1. **Agent.** Fit the tests and workload as for production. Give staging its own secrets, data and ingress. Render both overlays with `kubectl kustomize`. Confirm separate namespaces and one image digest per overlay. The shared base is a placeholder. Kargo updates only the selected overlay.
+2. **You.** Set the app repository variable `CONFIGS_REPO` to the configs repo name without the owner. Install the GitHub App there with read access to contents. For a private app repo, also seal a read-only Git credential for Kargo to watch its Version PR branch and list it in the credentials kustomization. Protect the branch so only the release bot can update it. Require the tests and changeset check. Use immutable candidate and version tags and allow the scratch tag `release-check` to change.
+3. **You.** Enable the parent after checking for existing candidate and version tags. Automatic promotion can select an existing release immediately. A fresh install has placeholder images until each first promotion. Confirm that Kargo can run independently of workload health. Merge a real changeset, wait for the candidate and verify staging in Argo before merging the Version PR **with a merge commit**. Squashing and rebasing cannot prove the two parents.
+4. **Agent.** Confirm the production digest equals the reviewed staging digest, both Argo apps are healthy and staging did not move during promotion. The check command reads files only. It cannot prove live health, registry permissions or who can promote manually.
+
+### Convert a production-only project
+
+```text
+Generate staged examples in two empty directories with the real repo URLs.
+Compare them with my app and configs. Preserve production names, secrets,
+health checks and the live digest. Show both rendered overlays and propose
+separate changes for the config, app workflow and automation. Do not merge,
+sync, change credentials or start a release.
+```
+
+**Agent.** Use the generated files as a diff. Rerunning init keeps existing files. Move the current production pin into its overlay before changing the promotion task. Keep the existing production Application and namespace. Verify identical rendered production output. Prepare the staging Application, candidate feed, per-stage tasks and the new workflow together with its scripts.
+
+**You.** Freeze releases with no Version PR or promotion in flight. Record both pins. Disable automatic promotions, sync the config change, replace the old publisher, then enable both policies. Verify no unintended deployment. Keep old credentials until one real release succeeds. To undo, disable automation first, restore the previous workflow and config, then verify the saved digests before resuming.
+
+### When a release stops
+
+CI requires an unchanged two-parent merge, no waiting changesets, a candidate digest matching the staging overlay and an unused version tag or an identical digest. A merge and revert also counts as a change. If staging lags, retry the same workflow once it catches up. For a changed base, add a changeset and review the next Version PR. Never overwrite a conflicting tag. A retry after tagging can finish the GitHub release without retagging.
+
+For example, a stale Version PR fails before the production tag is written. Someone with permission to create Kargo Promotions can still promote existing freight. Check the project's role bindings and record whether the owner accepts that exception. A later config commit may make Kargo report a revision mismatch. Keep the exact revision wait and compare Argo health and the running digest before deciding to roll back.
+
 ## Start here
 
 Pick the line that matches your project. Each path below has the steps in order, marked with who does them, and a prompt you can paste into a coding agent to do the file work for you.
 
 | Your situation | Go to |
 |---|---|
+| You want to test the Version PR on staging | [Staging before production](#staging-before-production) |
 | Nothing is deployed yet | [New project](#new-project) |
 | It is deployed, but the configs repo has no `delivery.yaml` | [Convert an existing project](#convert-an-existing-project) |
 | `delivery.yaml` has an older `standard:` number | [Update](#update) |
@@ -77,7 +124,7 @@ In the configs repo:
 7. **Agent.** Shape `configs/<project>/kustomize/base/` to the app: port, health checks, limits, ingress, and a pull secret if the registry is private. If more than one file runs the released image, add a `yaml-update` step for each in `kargo/resources/promotion-task.yaml`. List every kind you use in `apps/applications/<project>/project.yaml`.
 8. **You.** Add the [credentials](#credentials). This needs cluster access. Until the Git credential exists, `check` reports one gap and the `credentials` folder does not render. That is the only gap `init` leaves.
 9. **You.** Run `check` until it prints no gaps, then merge.
-10. **You.** In your root Argo repo, add one Application that points at `apps/applications/<project>` (see [the parent file](#the-parent-file)). This switches the project on. Within about a minute Kargo finds the release and deploys it. Until then the pod cannot start, because its image line is a placeholder.
+10. **You.** In your root Argo repo, add one Application that points at `apps/applications/<project>` (see [the parent file](#the-parent-file)). This switches the project on. Kargo looks for the release on its next poll. The cluster can impose a five-minute minimum. Until then the pod cannot start, because its image line is a placeholder.
 
 **Done when** the configs repo has a commit from Kargo named `Release <project> vX.Y.Z`, and the Argo app is synced and healthy.
 
@@ -245,7 +292,6 @@ npx --yes github:Yis-company/delivery-standard#v1 init app     --project my-app 
 
 Each of these will get its own section once it has been worked out on a real project:
 
-- Staging before production.
 - Dev environments that deploy every commit without a release, and a preview per pull request.
 - More than one image, or more than one app in a repo.
 - Projects that build a separate image for each environment, with or without Argo. The move to this standard will be written as phases, each useful by itself: report gaps only → build once and reuse the image everywhere → pin by fingerprint → let Kargo write the pin → add Argo where it is missing.
