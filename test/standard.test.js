@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { globSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -85,3 +85,28 @@ for (const [name, expected, damage] of broken) {
     assert.ok(gaps.some((line) => expected.test(line)), `expected ${expected} in:\n${gaps.join('\n')}`)
   })
 }
+
+test('published examples protect deployment expressions from Liquid', () => {
+  const root = join(import.meta.dirname, '..')
+  const errors = []
+  for (const file of ['README.md', ...globSync('templates/optional/*.md', { cwd: root })]) {
+    const markdown = readFileSync(join(root, file), 'utf8')
+    let line = 1
+    let opened = null
+    for (const [token, tag] of markdown.matchAll(/\n|\$\{\{|\{%-?[ \t]*(raw|endraw)[ \t]*-?%\}/g)) {
+      if (token === '\n') {
+        line++
+      } else if (tag === 'raw') {
+        if (opened !== null) errors.push(`${file}:${line}: nested raw tag`)
+        else opened = line
+      } else if (tag === 'endraw') {
+        if (opened === null) errors.push(`${file}:${line}: unmatched endraw tag`)
+        opened = null
+      } else if (opened === null) {
+        errors.push(`${file}:${line}: wrap the deployment expression in {% raw %} and {% endraw %}`)
+      }
+    }
+    if (opened !== null) errors.push(`${file}:${opened}: unmatched raw tag`)
+  }
+  assert.equal(errors.length, 0, errors.join('\n'))
+})
