@@ -1,0 +1,27 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: __PROJECT__
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: '-1'
+spec:
+  description: __PROJECT__ workloads
+  sourceRepos:
+  - __REPO__
+  destinations:
+  - server: https://kubernetes.default.svc
+    namespace: __PROJECT__
+  - server: https://kubernetes.default.svc
+    namespace: __PROJECT__-staging
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  # Add each kind your manifests use. Argo refuses kinds not listed here.
+  namespaceResourceWhitelist:
+  - group: ''
+    kind: Service
+  - group: apps
+    kind: Deployment
+  - group: bitnami.com
+    kind: SealedSecret

@@ -1,0 +1,33 @@
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: production
+spec:
+  requestedFreight:
+  - origin:
+      kind: Warehouse
+      name: __PROJECT__-releases
+    sources:
+      direct: true
+  promotionTemplate:
+    spec:
+      steps:
+      - task:
+          name: production-release
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: staging
+spec:
+  requestedFreight:
+  - origin:
+      kind: Warehouse
+      name: __PROJECT__-candidates
+    sources:
+      direct: true
+  promotionTemplate:
+    spec:
+      steps:
+      - task:
+          name: staging-release

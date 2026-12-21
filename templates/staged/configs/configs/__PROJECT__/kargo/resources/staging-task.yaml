@@ -1,0 +1,50 @@
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: staging-release
+spec:
+  vars:
+  - name: config
+    value: __REPO__
+  - name: image
+    value: __IMAGE__
+  steps:
+  - uses: git-clone
+    config:
+      repoURL: ${{ vars.config }}
+      checkout:
+      - branch: main
+        path: ./main
+  - uses: kustomize-set-image
+    config:
+      path: ./main/configs/__PROJECT__/kustomize/overlays/staging
+      images:
+      - image: ${{ vars.image }}
+        digest: ${{ imageFrom(vars.image).Digest }}
+  - uses: kustomize-build
+    config:
+      path: ./main/configs/__PROJECT__/kustomize/overlays/staging
+      outPath: ./rendered.yaml
+  - uses: git-commit
+    config:
+      path: ./main
+      message: Release __PROJECT__ staging ${{ imageFrom(vars.image).Tag }} (Freight ${{ ctx.targetFreight.name }})
+  - uses: github-push
+    as: push
+    config:
+      path: ./main
+      targetBranch: main
+      maxAttempts: 3
+  - uses: argocd-update
+    config:
+      apps:
+      - name: __PROJECT__-staging
+        namespace: argocd
+        sources:
+        - repoURL: ${{ vars.config }}
+          desiredRevision: ${{ task.outputs['push'].commit }}
+  - uses: argocd-wait
+    config:
+      apps:
+      - name: __PROJECT__-staging
+        namespace: argocd

@@ -14,9 +14,9 @@ const values = {
 const kargo = 'configs/my-app/kargo'
 
 // A new configs repo as `init` writes it, plus the one file only a person can add.
-function conforming() {
+function conforming(staged = false) {
   const root = mkdtempSync(join(tmpdir(), 'delivery-standard-'))
-  init('configs', root, values)
+  init('configs', root, { ...values, staged, appRepo: 'https://github.com/example/my-app.git' })
   writeFileSync(
     join(root, kargo, 'credentials/my-app-config-git.yaml'),
     'kind: SealedSecret\nspec:\n  template:\n    metadata:\n      labels:\n        kargo.akuity.io/cred-type: git\n',
@@ -109,4 +109,29 @@ test('published examples protect deployment expressions from Liquid', () => {
     if (opened !== null) errors.push(`${file}:${opened}: unmatched raw tag`)
   }
   assert.equal(errors.length, 0, errors.join('\n'))
+})
+
+test('a staged project conforms and each environment has its own image pin', () => {
+  const root = conforming(true)
+  assert.deepEqual(check(root), [])
+  for (const stage of ['production', 'staging']) {
+    const file = `configs/my-app/kustomize/overlays/${stage}/kustomization.yaml`
+    edit(root, file, 'digest: sha256:', 'newTag: v')
+    assert.ok(check(root).some((line) => line.startsWith(file)))
+  }
+})
+
+test('staging must be automatic and production must only follow releases', () => {
+  const root = conforming(true)
+  edit(root, `${kargo}/resources/project-config.yaml`, 'staging\n    autoPromotionEnabled: true', 'staging\n    autoPromotionEnabled: false')
+  edit(root, `${kargo}/resources/stage.yaml`, 'my-app-releases', 'my-app-candidates')
+  const gaps = check(root).join('\n')
+  assert.match(gaps, /staging.*autoPromotionEnabled/)
+  assert.match(gaps, /production.*release tags only/)
+})
+
+test('a staging task cannot update the production overlay', () => {
+  const root = conforming(true)
+  edit(root, `${kargo}/resources/staging-task.yaml`, 'overlays/staging', 'overlays/production')
+  assert.match(check(root).join('\n'), /staging.*must update .*overlays\/staging/)
 })
