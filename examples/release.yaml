@@ -1,0 +1,12 @@
+versionSource: apps/api/package.json
+packages:
+  '@example/api': apps/api/package.json
+  '@example/web': apps/web/package.json
+  '@example/contracts': packages/contracts/package.json
+services:
+  - name: api
+    image: registry.example.com/team/api
+    dockerfile: apps/api/Dockerfile
+  - name: web
+    image: registry.example.com/team/web
+    dockerfile: apps/web/Dockerfile
