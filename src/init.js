@@ -1,3 +1,4 @@
+import { addEnvironments } from './environments.js'
 import { expand } from './multi.js'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -7,7 +8,7 @@ const templates = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates
 
 // Writes the template files for `kind` ("configs" or "app") into `root`.
 // Existing files are never touched, so a second run changes nothing.
-export function init(kind, root, { project, image, repo, staged = false, appRepo, manifest }) {
+export function init(kind, root, { project, image, repo, staged = false, appRepo, manifest, dev, previews }) {
   if (manifest) image = manifest.services[0].image
   const values = {
     __APPREPO__: appRepo,
@@ -33,6 +34,10 @@ export function init(kind, root, { project, image, repo, staged = false, appRepo
     }
   }
   if (manifest) expand(files, project, manifest)
+  if (dev || previews) {
+    const services = manifest?.services ?? [{ name: 'app', image, dockerfile: 'Dockerfile' }]
+    addEnvironments(files, kind, { project, dev, previews, appRepo: kind === 'app' ? repo : appRepo, repo }, services)
+  }
   const wrote = []
   const kept = []
   for (const [file, content] of files) {

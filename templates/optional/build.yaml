@@ -1,0 +1,77 @@
+name: Build __PATH__
+permissions: {}
+env:
+  REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+  PR: ${{ github.event.pull_request.number }}
+  IMAGES: __IMAGES__
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: []
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - run: bun install --frozen-lockfile --ignore-scripts && bun run test
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          labels: org.opencontainers.image.revision=${{ env.REVISION }}
+          provenance: false
+          outputs: type=oci,dest=${{ runner.temp }}/${{ matrix.name }}.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: build-${{ matrix.name }}
+          path: ${{ runner.temp }}/${{ matrix.name }}.tar
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: __PATH__
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: images
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: __REGISTRY__
+          username: ${{ secrets.BUILD_USERNAME }}
+          password: ${{ secrets.BUILD_PASSWORD }}
+      - name: Publish only verified outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$PR" ]]; then
+            tag="pr-$PR-$REVISION"
+          else
+            printf -v tag 'dev-%016d-%s' "$GITHUB_RUN_NUMBER" "$REVISION"
+          fi
+          for pair in $IMAGES; do
+            src="oci-archive:images/${pair%%=*}.tar"
+            dst="docker://${pair#*=}:$tag"
+            skopeo inspect --config "$src" | jq -e --arg sha "$REVISION" '.config.Labels["org.opencontainers.image.revision"] == $sha'
+            if skopeo inspect --config "$dst" > metadata.json 2> lookup.err; then
+              jq -e --arg sha "$REVISION" '.config.Labels["org.opencontainers.image.revision"] == $sha' metadata.json
+              continue
+            fi
+            grep -Eiq 'manifest unknown|MANIFEST_UNKNOWN' lookup.err || { cat lookup.err >&2; exit 1; }
+            skopeo copy --preserve-digests "$src" "$dst"
+            skopeo inspect --config "$dst" | jq -e --arg sha "$REVISION" '.config.Labels["org.opencontainers.image.revision"] == $sha'
+          done

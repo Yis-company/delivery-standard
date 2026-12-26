@@ -13,12 +13,23 @@ const usage = `Usage:
   delivery-standard init app     --project <name> (--image <image> | --manifest <release.yaml>) [--repo <url>] [--stages staging,production] [folder]
       Write the starting files. Files that already exist are left alone.
 
+  Optional: --dev-branch develop [--dev-name pre-dev] and/or --previews
   Staged configs also take --app-repo <GitHub URL> for the Version PR branch.
   --repo defaults to the folder's Git remote "origin".`
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { manifest: { type: 'string' }, stages: { type: 'string' }, 'app-repo': { type: 'string' }, project: { type: 'string' }, image: { type: 'string' }, repo: { type: 'string' } },
+  options: {
+    'dev-branch': { type: 'string' },
+    'dev-name': { type: 'string' },
+    previews: { type: 'boolean' },
+    manifest: { type: 'string' },
+    stages: { type: 'string' },
+    'app-repo': { type: 'string' },
+    project: { type: 'string' },
+    image: { type: 'string' },
+    repo: { type: 'string' },
+  },
 })
 const [command, ...rest] = positionals
 
@@ -51,8 +62,17 @@ if (command === 'check') {
   const staged = values.stages === 'staging,production'
   if (values.stages !== undefined && !staged && values.stages !== 'production') fail(usage)
   const appRepo = values['app-repo'] ?? repo.replace(/-configs(\.git)?$/, '$1')
-  if (staged && rest[0] === 'configs' && appRepo === repo) fail('Pass --app-repo pointing at the app repository.')
-  const { wrote, kept } = init(rest[0], folder, { project, image, repo, staged, appRepo, manifest })
+  if (values['dev-name'] && !values['dev-branch']) fail(usage)
+  const dev = values['dev-branch'] && { branch: values['dev-branch'], name: values['dev-name'] ?? 'dev' }
+  const previews = values.previews
+  if ((staged || dev || previews) && rest[0] === 'configs' && appRepo === repo) fail('Pass --app-repo pointing at the app repository.')
+  let result
+  try {
+    result = init(rest[0], folder, { project, image, repo, staged, appRepo, manifest, dev, previews })
+  } catch (error) {
+    fail(error.message)
+  }
+  const { wrote, kept } = result
   for (const file of wrote) console.log(`wrote ${file}`)
   for (const file of kept) console.log(`kept  ${file}`)
 } else {
