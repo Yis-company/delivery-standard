@@ -1,3 +1,4 @@
+import { checkEnvironments } from './environments.js'
 import { validImages } from '../templates/multi/app/scripts/manifest.mjs'
 import { criteria, mapping } from './multi.js'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
@@ -60,6 +61,7 @@ export function check(root) {
   }
   if (gaps.length) return gaps
 
+  if (delivery.environments) checkEnvironments(root, delivery, images, gap)
   const apps = `apps/applications/${project}`
   const kargo = `configs/${project}/kargo`
   const manifests = `configs/${project}/kustomize`
@@ -81,6 +83,10 @@ export function check(root) {
     w.spec?.subscriptions?.some(s => expectedImages.has(s.image?.repoURL)))
   const tasks = ofKind(resources, 'PromotionTask')
   const policies = ofKind(resources, 'ProjectConfig').flatMap((config) => config.spec?.promotionPolicies ?? [])
+  const dev = delivery.environments?.dev
+  if (dev && !policies.some(p => p.stageSelector?.name === dev.name && p.autoPromotionEnabled === true)) {
+    gap(kargo, 'dev automatic promotion is disabled')
+  }
   if (warehouses.length !== stages.length) gap(kargo, `expected ${stages.length} Warehouse(s) watching ${images.join(', ')}`)
   for (const name of stages) {
     const where = `${kargo}/resources (${name})`
@@ -158,6 +164,7 @@ export function check(root) {
   // Argo
   const argo = documents(root, apps)
   for (const { file, doc } of argo) {
+    if (delivery.environments?.previews && doc.kind === 'ApplicationSet' && file === `${apps}/optional-preview.yaml`) continue
     if (!['Application', 'AppProject'].includes(doc.kind)) gap(file, `only Application and AppProject belong here, found ${doc.kind}`)
   }
   const applicationFor = (path) => argo.find(({ doc }) => doc.kind === 'Application' && doc.spec?.source?.path === path)

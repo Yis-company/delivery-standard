@@ -109,12 +109,59 @@ Generate a scratch comparison and show rendered changes for both environments.
 Flag conflicting pins or credentials. Do not merge, publish, sync or edit secrets.
 ```
 
+## Dev and PR previews without releases
+
+Choose either option or both. Omitting both leaves the release setup unchanged. These options work alongside production-only, staged and grouped releases. They have separate workflows and image repositories. They never add a release stage or create a release. Existing PR tests and changeset requirements still apply.
+
+| Add to both init commands | What happens |
+|---|---|
+| `--dev-branch develop` | Each tested push to the protected branch updates a shared dev environment. |
+| `--dev-branch develop --dev-name pre-dev` | Give that same environment a project-specific name. |
+| `--previews` | Request an isolated environment by adding the `preview` label to a same-repo PR. Forks and Version PRs are excluded. |
+
+### Generate and compare
+
+**Agent.** Use HTTPS GitHub remotes. From the parent of both checkouts, generate into **empty scratch folders** first. The example uses one image. For grouped releases replace `--image registry.example.com/demo/web` with `--manifest demo/release.yaml --stages staging,production`. Pin a reviewed commit in CI once adopted.
+
+```sh
+npx --yes github:Yis-company/delivery-standard#main init app --project demo --image registry.example.com/demo/web --repo https://github.com/example/demo.git --dev-branch develop --previews scratch/app
+npx --yes github:Yis-company/delivery-standard#main init configs --project demo --image registry.example.com/demo/web --repo https://github.com/example/demo-configs.git --app-repo https://github.com/example/demo.git --dev-branch develop --previews scratch/configs
+npx --yes github:Yis-company/delivery-standard#main check scratch/configs
+```
+
+For an existing project, review the diff including `delivery.yaml`, Kargo resources, credentials, policies and the checker version. Init preserves existing files. Copy only the reviewed additions and merge shared-file changes by hand. Keep the release workflows, applications and live pins intact. Optional resources use the generated policy as the checker's baseline. Tune the new workloads for ports, startup and synthetic data. Render dev, two distinct preview namespaces and all release overlays. Compare release output before and after.
+
+```text
+Generate dev and preview examples in scratch for these two repositories.
+Show the triggers, affected permissions, rendered workloads, and cleanup tests.
+Flag missing prerequisites and confirm the release paths are identical.
+Do not merge, provision access, publish images or deploy.
+```
+
+### Operator prerequisites
+
+**You.** Set these up before enabling either path. Offline checks cannot verify permissions, image immutability or cluster policy enforcement.
+
+- Protect the dev branch. Use separate GitHub environments named `dev` and `preview`. Restrict dev to its configured branch and preview to the trusted default branch. For preview require maintainer review on each publisher run and prevent self-approval. Verify the PR and full commit before approving. Restrict label management to trusted collaborators. A label alone is not proof of approval.
+- Set environment secrets `BUILD_USERNAME` and `BUILD_PASSWORD` for the relevant image suffix only, `-dev` or `-preview`, with no release access. Enforce immutable tags. Provide read-only pulls to workloads through the cluster's namespace provisioning policy. Configure retention for superseded builds and closed PRs while keeping active digests. The generated examples expect GitHub-hosted Ubuntu runners, Bun, a root build context and one common registry.
+- For dev grant Kargo read access to the app repo, write access to the configs repo and read access to each private dev image. Seal `<project>-dev-<service>.yaml` entries as in [Credentials](#credentials). The single service is `app`. Remove unused public credential references. Preserve the workflow identity and run counter. Renaming or recreating a workflow requires checking the highest existing dev tag before resuming.
+- For previews allow the parent to manage the ApplicationSet and its AppProject. In Argo's namespace provide `<project>-preview-reader` with key `token` for read-only PR polling. Reserve the project's PR namespaces exclusively for this controller. Enforce restricted pods, quotas and NetworkPolicy. The default policy permits only same-namespace traffic, including no external DNS. Supply narrowly scoped DNS access through cluster policy if needed. No public ingress, real data or production credentials. Use authenticated port forwarding for review.
+
+### What to verify
+
+**Dev.** At most four images build at a time. Retry failed jobs in the original run. A matching immutable revision is reused. Kargo polls every five minutes and selects the greatest zero-padded run number per image. All commit suffixes must match the branch tip. A second checkout checks the tip before pushing one config commit. A stale promotion fails without pushing. Check the newest run and Argo's exact revision before intervening. A branch push during the final Git write may briefly leave dev behind until the next promotion.
+
+**Preview.** Builds use isolated runners with read-only checkout. The default-branch workflow checks the complete artifact list, requires approval, checks the live PR and publishes OCI archives without executing them. It checks again before adding the readiness label. Missing PR associations or mismatched revisions stop publication. The readiness label is `r`, the PR number (up to eight digits), a hyphen and the full commit ID. Reserve this format for automation. Never add it manually.
+
+Argo polls every minute. A missing or stale label yields zero Applications. A ready replacement may update directly. Confirm the Application's `preview.commit` annotation, image tags and health. Closing or removing `preview` removes the Application and its owned namespace. If deletion stalls inspect finalizers and namespace events. Allow retries during recreation. Before rollout, rehearse two concurrent PRs, a failed build, a new head, unlabelling, closing and actual namespace removal on an isolated pilot. The [offline generator proof](proof/README.md) checks selection only.
+
 ## Start here
 
 Pick the line that matches your project. Each path below has the steps in order, marked with who does them, and a prompt you can paste into a coding agent to do the file work for you.
 
 | Your situation | Go to |
 |---|---|
+| Dev or temporary PR environments | [Dev and previews](#dev-and-pr-previews-without-releases) |
 | Several services ship under one version | [Release multiple images together](#release-multiple-images-together) |
 | You want to test the Version PR on staging | [Staging before production](#staging-before-production) |
 | Nothing is deployed yet | [New project](#new-project) |
@@ -332,12 +379,11 @@ npx --yes github:Yis-company/delivery-standard#v1 init app     --project my-app 
 
 Each of these will get its own section once it has been worked out on a real project:
 
-- Dev environments that deploy every commit without a release, and a preview per pull request.
 - Independent releases for apps sharing a repo.
 - Projects that build a separate image for each environment, with or without Argo. The move to this standard will be written as phases, each useful by itself: report gaps only → build once and reuse the image everywhere → pin by fingerprint → let Kargo write the pin → add Argo where it is missing.
 
 ## Working on this repo
 
-`npm test` runs the checks. Templates live in `templates/`; in file names and contents, `__PROJECT__`, `__IMAGE__`, `__REPO__`, `__APP__`, `__REGISTRY__` and `__SLUG__` are filled in by `init`.
+`npm test` runs the checks with Git, Bash and jq on PATH. Templates live in `templates/`; in file names and contents, `__PROJECT__`, `__IMAGE__`, `__REPO__`, `__APP__`, `__REGISTRY__` and `__SLUG__` are filled in by `init`.
 
 When reviewing a staging gate, trace one failed release. Name who can still promote it, cite the permission, and state whether the owner accepts that exception.
