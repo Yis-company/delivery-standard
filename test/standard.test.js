@@ -3,6 +3,7 @@ import { globSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { parse } from 'yaml'
 import { check } from '../src/check.js'
 import { init } from '../src/init.js'
 
@@ -89,7 +90,8 @@ for (const [name, expected, damage] of broken) {
 test('published examples protect deployment expressions from Liquid', () => {
   const root = join(import.meta.dirname, '..')
   const errors = []
-  for (const file of ['README.md', ...globSync('templates/optional/*.md', { cwd: root })]) {
+  const { exclude } = parse(readFileSync(join(root, '_config.yml'), 'utf8'))
+  for (const file of globSync('**/*.md', { cwd: root, exclude })) {
     const markdown = readFileSync(join(root, file), 'utf8')
     let line = 1
     let opened = null
