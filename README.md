@@ -387,3 +387,5 @@ Each of these will get its own section once it has been worked out on a real pro
 `npm test` runs the checks with Git, Bash and jq on PATH. Templates live in `templates/`; in file names and contents, `__PROJECT__`, `__IMAGE__`, `__REPO__`, `__APP__`, `__REGISTRY__` and `__SLUG__` are filled in by `init`.
 
 When reviewing a staging gate, trace one failed release. Name who can still promote it, cite the permission, and state whether the owner accepts that exception.
+
+When reviewing a change to who writes the image line or applies it to the cluster, trace one environment through each step and its undo. Name both owners at each step. Flag any step where the old owner is not stopped first, ownership is unknown, or undo could delete workloads.
