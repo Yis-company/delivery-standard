@@ -360,7 +360,7 @@ configs/my-app/kustomize/
 
 ### Commands
 
-Needs Node 22 or newer. Run from the repo you are working on:
+Needs Node 26 or newer. Run from the repo you are working on:
 
 ```sh
 npx --yes github:Yis-company/delivery-standard#v1 check
